@@ -27,7 +27,14 @@ select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(
 .qbox{min-height:56px;margin:12px 0;padding:12px;border-radius:12px;background:var(--bg);color:var(--mut);text-align:center}
 .qbox.show{color:var(--tx);font-size:1.1rem;font-weight:600}
 .opts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
-.opt{border:2px solid var(--bd);background:var(--card);border-radius:14px;padding:16px 8px;font-size:1.15rem;font-weight:600;min-height:72px;word-break:break-word}
+.opt-wrap{position:relative;display:flex}
+.opt{width:100%;border:2px solid var(--bd);background:var(--card);border-radius:14px;padding:16px 8px;font-size:1.15rem;font-weight:600;min-height:72px;word-break:break-word}
+.tapmode .opt{padding:16px 36px 16px 10px}
+.opt-spk{display:none;position:absolute;top:6px;right:6px;width:30px;height:30px;align-items:center;justify-content:center;border:1px solid var(--bd);background:var(--bg);border-radius:8px;padding:0;font-size:.9rem;line-height:1}
+.tapmode .opt-spk{display:flex}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--bg);padding:4px;border-radius:12px;border:1px solid var(--bd);margin-bottom:12px}
+.seg button{border:0;background:transparent;border-radius:9px;padding:9px 10px;font-weight:600;color:var(--mut)}
+.seg button.on{background:var(--pri);color:#fff}
 .opt small{display:block;color:var(--mut);font-weight:400;font-size:.8rem}
 .opt.ok{border-color:var(--ok);background:var(--okb)}
 .opt.bad{border-color:var(--bad);background:var(--badb)}
@@ -71,6 +78,10 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--mu
   </div>
 
   <div class="card" id="quiz">
+    <div class="seg" role="group" aria-label="作答模式">
+      <button type="button" id="btnModeSpeak" class="on" aria-pressed="true">🎤 口說模式</button>
+      <button type="button" id="btnModeTap" aria-pressed="false">👆 點選模式</button>
+    </div>
     <button class="btn pri big" id="btnStart">▶ 開始出題</button>
     <div id="play" class="hidden">
       <div class="row">
@@ -79,11 +90,12 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--mu
         <button class="btn" id="btnShow" style="flex:1">👀 看文字</button>
       </div>
       <div class="qbox" id="qbox">🎧 請仔細聽題目</div>
-      <div class="hint" style="text-align:center">請大聲唸出下面其中一個選項當作答案（點選項可聽發音）</div>
+      <div class="hint" id="modeHint" style="text-align:center">請大聲唸出下面其中一個選項當作答案（點選項可聽發音）</div>
       <button class="btn" id="btnZh" style="width:100%;margin-top:10px">🈯 選項中文：關</button>
       <div class="opts" id="opts"></div>
       <button class="btn pri big mic" id="btnMic">🎤 按一下，開始說答案</button>
       <div class="msg info" id="msg" style="margin-top:12px">按下麥克風後，唸出你選的答案</div>
+      <button class="btn hidden" id="btnSwitchTap" style="width:100%;margin-top:10px">👆 改用「點選模式」作答（免麥克風）</button>
       <div class="row" style="margin-top:12px">
         <button class="btn" id="btnNext" style="flex:1">⏭ 下一題</button>
       </div>
@@ -186,7 +198,7 @@ W: Blue=藍色 | Red=紅色 | Yellow=黃色`;
 
 const $ = id => document.getElementById(id);
 let bank = [], deck = [], cur = null, opts = [], solved = false, listening = false, rec = null;
-let stat = {ok: 0, n: 0}, showTxt = false, firstTry = true, slow = false, accent = 'en-US';
+let stat = {ok: 0, n: 0}, showTxt = false, firstTry = true, slow = false, accent = 'en-US', mode = 'speak';
 
 function parse(text){
   const out = [];
@@ -228,6 +240,23 @@ function speak(text){
 /* ---------- quiz flow ---------- */
 function setMsg(type, text){ const m = $('msg'); m.className = 'msg ' + type; m.textContent = text; }
 function renderScore(){ $('score').textContent = `答對 ${stat.ok} 題 ／ 已作答 ${stat.n} 題`; }
+function setMode(m, save = true){
+  mode = m === 'tap' ? 'tap' : 'speak';
+  if (save) { try { localStorage.setItem('quiz-mode', mode); } catch(e){} }
+  if (mode === 'tap' && listening && rec) { try { rec.abort(); } catch(e){} }
+  const isTap = mode === 'tap';
+  $('btnModeSpeak').classList.toggle('on', !isTap);
+  $('btnModeSpeak').setAttribute('aria-pressed', String(!isTap));
+  $('btnModeTap').classList.toggle('on', isTap);
+  $('btnModeTap').setAttribute('aria-pressed', String(isTap));
+  $('opts').classList.toggle('tapmode', isTap);
+  $('btnMic').classList.toggle('hidden', isTap);
+  $('modeHint').textContent = isTap
+    ? '請直接點選下面其中一個選項當作答案（點右上角 🔊 可聽發音）'
+    : '請大聲唸出下面其中一個選項當作答案（點選項可聽發音）';
+  if (isTap) $('btnSwitchTap').classList.add('hidden');
+  if (cur && !solved) setMsg('info', isTap ? '請直接點選你認為正確的選項' : '按下麥克風後，唸出你選的答案');
+}
 function nextQ(){
   if (listening && rec) { try { rec.abort(); } catch(e){} }
   if (!deck.length) deck = shuffle(bank.map((_, i) => i));
@@ -237,20 +266,35 @@ function nextQ(){
   solved = false; firstTry = true; showTxt = false;
   $('qbox').className = 'qbox'; $('qbox').textContent = '🎧 請仔細聽題目';
   $('btnShow').textContent = '👀 看文字';
+  $('btnSwitchTap').classList.add('hidden');
   renderOpts();
-  setMsg('info', '按下麥克風後，唸出你選的答案');
+  setMsg('info', mode === 'tap' ? '請直接點選你認為正確的選項' : '按下麥克風後，唸出你選的答案');
   speak(cur.q);
 }
 function renderOpts(){
   const box = $('opts'); box.innerHTML = '';
   opts.forEach((o, i) => {
+    const w = document.createElement('div');
+    w.className = 'opt-wrap';
     const b = document.createElement('button');
-    b.className = 'opt'; b.dataset.i = i;
+    b.type = 'button'; b.className = 'opt'; b.dataset.i = i;
     b.innerHTML = '<small>' + 'ABCD'[i] + '</small>';
     b.appendChild(document.createTextNode(o.t));
     const z = document.createElement('small'); z.className = 'zh'; z.textContent = o.zh || ''; b.appendChild(z);
-    b.onclick = () => { if (!listening) speak(o.t); };
-    box.appendChild(b);
+    b.onclick = () => {
+      if (mode === 'tap') {
+        if (solved) { setMsg('info', '這題答對了，請按「下一題」'); return; }
+        judge(i, null, true);
+      } else {
+        if (!listening) speak(o.t);
+      }
+    };
+    const spk = document.createElement('button');
+    spk.type = 'button'; spk.className = 'opt-spk'; spk.textContent = '🔊';
+    spk.setAttribute('aria-label', '聽發音：' + o.t); spk.title = '聽發音';
+    spk.onclick = e => { e.stopPropagation(); speak(o.t); };
+    w.appendChild(b); w.appendChild(spk);
+    box.appendChild(w);
   });
 }
 let ac = null;
@@ -294,19 +338,23 @@ function confetti(){
 }
 function fxOk(){ beep([523, 659, 784, 1047], 0.11, 'sine'); flash('ok'); confetti(); }
 function fxBad(){ beep([260, 196], 0.2, 'sawtooth'); flash('bad'); try { navigator.vibrate && navigator.vibrate(220); } catch(e){} }
-function judge(i, heard){
-  const btns = $('opts').children;
+function judge(i, heard, byTap){
+  const btns = $('opts').querySelectorAll('.opt');
   if (opts[i].c) {
     btns[i].className = 'opt ok'; fxOk();
-    setMsg('ok', '✅ 答對了！你說的是「' + opts[i].t + '」');
+    setMsg('ok', byTap ? '✅ 答對了！正確答案是「' + opts[i].t + '」' : '✅ 答對了！你說的是「' + opts[i].t + '」');
     solved = true; stat.n++; if (firstTry) stat.ok++;
     renderScore();
     setTimeout(() => speak('Correct!'), 600);
   } else {
     btns[i].className = 'opt bad'; fxBad();
     firstTry = false;
-    setMsg('bad', '❌ 不對喔！你唸的是「' + opts[i].t + '」，這不是正確答案，再聽一次題目，換一個選項試試看！');
-    setTimeout(() => speak('Oops! You said ' + opts[i].t + '. That is not correct. Please listen again and try again.'), 600);
+    setMsg('bad', byTap
+      ? '❌ 不對喔！「' + opts[i].t + '」不是正確答案，再聽一次題目，換一個選項試試看！'
+      : '❌ 不對喔！你唸的是「' + opts[i].t + '」，這不是正確答案，再聽一次題目，換一個選項試試看！');
+    setTimeout(() => speak(byTap
+      ? 'Oops! ' + opts[i].t + ' is not correct. Please listen again and try again.'
+      : 'Oops! You said ' + opts[i].t + '. That is not correct. Please listen again and try again.'), 600);
   }
 }
 
@@ -377,14 +425,14 @@ function handle(alts, strict){
 /* ---------- speech in ---------- */
 function toggleMic(){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { setMsg('bad', '此瀏覽器不支援語音辨識，請改用 Chrome 或 Safari 開啟本頁。'); return; }
+  if (!SR) { setMsg('bad', '此瀏覽器不支援語音辨識，請改用 Chrome 或 Safari，或切換成「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); return; }
   if (solved) { setMsg('info', '這題答對了，請按「下一題」'); return; }
   if (listening) { try { rec.stop(); } catch(e){} return; }
   speechSynthesis.cancel();
   rec = new SR();
   rec.lang = accent; rec.maxAlternatives = 5; rec.interimResults = true; rec.continuous = false;
   let got = false, done = false;
-  rec.onstart = () => { listening = true; $('btnMic').classList.add('rec'); $('btnMic').textContent = '🎙️ 聆聽中…請說話（再按一次可停止）'; setMsg('info', '請唸出一個選項…'); };
+  rec.onstart = () => { listening = true; $('btnSwitchTap').classList.add('hidden'); $('btnMic').classList.add('rec'); $('btnMic').textContent = '🎙️ 聆聽中…請說話（再按一次可停止）'; setMsg('info', '請唸出一個選項…'); };
   rec.onresult = e => {
     if (done) return;
     const r = e.results[e.results.length - 1];
@@ -396,9 +444,10 @@ function toggleMic(){
     got = true;
     const t = {'not-allowed':'請允許瀏覽器使用麥克風，然後再試一次。','service-not-allowed':'語音辨識服務被關閉。iPad 請到「設定 → Siri」開啟 Siri，並到「設定 → 一般 → 鍵盤」開啟「聽寫」。','no-speech':'沒有偵測到聲音，請再按一次麥克風並大聲說話。','audio-capture':'找不到麥克風，請檢查裝置。','network':'語音辨識需要網路，請檢查連線。','aborted':''}[e.error];
     if (t !== '') setMsg('bad', '⚠️ ' + (t || '語音辨識發生問題，請再試一次。') + '（錯誤代碼：' + e.error + '）' + (/not-allowed/.test(e.error) ? ' 若已允許麥克風仍出現，通常是因為頁面被嵌在其他網頁或 App 內，請改用 Chrome／Safari 直接開啟本頁網址。' : ''));
+    if (/not-allowed|audio-capture/.test(e.error)) $('btnSwitchTap').classList.remove('hidden');
   };
   rec.onend = () => { listening = false; $('btnMic').classList.remove('rec'); $('btnMic').textContent = '🎤 按一下，開始說答案'; if (!got && !solved) setMsg('bad', '沒有偵測到聲音，請再按一次麥克風並大聲說話。'); };
-  try { rec.start(); } catch(e){ setMsg('bad', '無法啟動麥克風，請再試一次。'); }
+  try { rec.start(); } catch(e){ setMsg('bad', '無法啟動麥克風，請再試一次，或改用「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); }
 }
 
 /* ---------- events ---------- */
@@ -419,6 +468,9 @@ $('btnShow').onclick = () => {
   $('btnShow').textContent = showTxt ? '🙈 隱藏文字' : '👀 看文字';
 };
 $('btnMic').onclick = toggleMic;
+$('btnModeSpeak').onclick = () => setMode('speak');
+$('btnModeTap').onclick = () => setMode('tap');
+$('btnSwitchTap').onclick = () => setMode('tap');
 $('btnZh').onclick = () => {
   const on = $('opts').classList.toggle('showzh');
   $('btnZh').textContent = on ? '🈯 選項中文：開' : '🈯 選項中文：關';
@@ -442,6 +494,7 @@ $('btnReset').onclick = () => {
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
 document.addEventListener('pointerdown', () => { try { actx(); } catch(e){} });
 try { const s = localStorage.getItem('quiz-accent'); if (s && [...$('accent').options].some(o => o.value === s)) { accent = s; $('accent').value = s; } } catch(e){}
+try { const m = localStorage.getItem('quiz-mode'); if (m === 'tap' || m === 'speak') setMode(m, false); } catch(e){}
 $('accent').onchange = () => { accent = $('accent').value; try { localStorage.setItem('quiz-accent', accent); } catch(e){} if (cur) speak(cur.q); };
 
 load();
