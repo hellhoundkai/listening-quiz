@@ -197,7 +197,7 @@ A: Green=綠色
 W: Blue=藍色 | Red=紅色 | Yellow=黃色`;
 
 const $ = id => document.getElementById(id);
-let bank = [], deck = [], cur = null, opts = [], solved = false, listening = false, rec = null;
+let bank = [], deck = [], cur = null, opts = [], solved = false, listening = false, starting = false, rec = null, recSeq = 0, recTimer = null, maxTimer = null;
 let stat = {ok: 0, n: 0}, showTxt = false, firstTry = true, slow = false, accent = 'en-US', mode = 'speak';
 
 function parse(text){
@@ -240,10 +240,18 @@ function speak(text){
 /* ---------- quiz flow ---------- */
 function setMsg(type, text){ const m = $('msg'); m.className = 'msg ' + type; m.textContent = text; }
 function renderScore(){ $('score').textContent = `答對 ${stat.ok} 題 ／ 已作答 ${stat.n} 題`; }
+function abortRec(){
+  recSeq++;
+  clearTimeout(recTimer); clearTimeout(maxTimer); recTimer = maxTimer = null;
+  if (rec) { try { rec.abort(); } catch(e){} }
+  listening = false; starting = false;
+  $('btnMic').classList.remove('rec');
+  $('btnMic').textContent = '🎤 按一下，開始說答案';
+}
 function setMode(m, save = true){
   mode = m === 'tap' ? 'tap' : 'speak';
   if (save) { try { localStorage.setItem('quiz-mode', mode); } catch(e){} }
-  if (mode === 'tap' && listening && rec) { try { rec.abort(); } catch(e){} }
+  if (mode === 'tap' && (listening || starting)) abortRec();
   const isTap = mode === 'tap';
   $('btnModeSpeak').classList.toggle('on', !isTap);
   $('btnModeSpeak').setAttribute('aria-pressed', String(!isTap));
@@ -258,7 +266,7 @@ function setMode(m, save = true){
   if (cur && !solved) setMsg('info', isTap ? '請直接點選你認為正確的選項' : '按下麥克風後，唸出你選的答案');
 }
 function nextQ(){
-  if (listening && rec) { try { rec.abort(); } catch(e){} }
+  if (listening || starting) abortRec();
   if (!deck.length) deck = shuffle(bank.map((_, i) => i));
   cur = bank[deck.pop()];
   const correct = shuffle(cur.a)[0];
@@ -414,40 +422,95 @@ function handle(alts, strict){
   });
   const order = sc.map((s, i) => [s, i]).sort((a, b) => b[0] - a[0]);
   const [top, second] = [order[0], order[1]];
-  if (strict) { if (top[0] >= 0.9 && top[0] - second[0] >= 0.2) { judge(top[1], alts[0]); return true; } return false; }
   const ci = opts.findIndex(o => o.c);
   const bestOther = Math.max(...sc.filter((_, i) => i !== ci));
+  if (strict) {
+    if (sc[ci] >= 0.78 && sc[ci] - bestOther >= 0.18) { judge(ci, alts[0]); return true; }
+    if (top[0] >= 0.85 && top[0] - second[0] >= 0.2) { judge(top[1], alts[0]); return true; }
+    return false;
+  }
   if (sc[ci] >= 0.45 && sc[ci] >= bestOther - 0.1) judge(ci, alts[0]);
   else if (top[0] >= 0.65 && top[0] - second[0] >= 0.1) judge(top[1], alts[0]);
   else setMsg('bad', '🤔 我沒聽清楚（聽到：' + (alts[0] || '…') + '）。請靠近麥克風，慢慢、清楚地唸出其中一個選項。');
 }
 
 /* ---------- speech in ---------- */
+let stopAndJudge = null;
 function toggleMic(){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { setMsg('bad', '此瀏覽器不支援語音辨識，請改用 Chrome 或 Safari，或切換成「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); return; }
   if (solved) { setMsg('info', '這題答對了，請按「下一題」'); return; }
-  if (listening) { try { rec.stop(); } catch(e){} return; }
+  if (starting) return;
+  if (listening) { if (stopAndJudge) stopAndJudge(); else try { rec.stop(); } catch(e){} return; }
   speechSynthesis.cancel();
+  const seq = ++recSeq;
+  starting = true;
+  $('btnSwitchTap').classList.add('hidden');
+  $('btnMic').classList.add('rec');
+  $('btnMic').textContent = '⏳ 啟動麥克風中…';
+  setMsg('info', '正在啟動麥克風…');
   rec = new SR();
   rec.lang = accent; rec.maxAlternatives = 5; rec.interimResults = true; rec.continuous = false;
-  let got = false, done = false;
-  rec.onstart = () => { listening = true; $('btnSwitchTap').classList.add('hidden'); $('btnMic').classList.add('rec'); $('btnMic').textContent = '🎙️ 聆聽中…請說話（再按一次可停止）'; setMsg('info', '請唸出一個選項…'); };
+  let got = false, done = false, lastAlts = [];
+  const seen = new Set();
+  const clearTimers = () => { clearTimeout(recTimer); clearTimeout(maxTimer); recTimer = maxTimer = null; };
+  const finalize = (finalAlts) => {
+    if (done || seq !== recSeq) return;
+    done = true; got = true; clearTimers();
+    const merged = [...new Set([...(finalAlts || lastAlts), ...seen].filter(Boolean))];
+    if (merged.length) handle(merged);
+    try { rec.stop(); } catch(err){}
+  };
+  stopAndJudge = () => {
+    if (seen.size) finalize();
+    else { try { rec.stop(); } catch(e){} }
+  };
+  rec.onstart = () => {
+    if (seq !== recSeq) return;
+    starting = false; listening = true;
+    $('btnMic').textContent = '🎙️ 聆聽中…請說話（再按一次可停止）';
+    setMsg('info', '請唸出一個選項…');
+  };
   rec.onresult = e => {
-    if (done) return;
+    if (done || seq !== recSeq) return;
     const r = e.results[e.results.length - 1];
-    const alts = Array.from(r).map(x => x.transcript);
-    if (r.isFinal) { done = true; got = true; handle(alts); }
-    else if (handle(alts, true)) { done = true; got = true; try { rec.stop(); } catch(err){} }
+    const alts = Array.from(r).map(x => x.transcript.trim()).filter(Boolean);
+    if (alts.length) {
+      lastAlts = alts;
+      alts.forEach(a => seen.add(a));
+    }
+    if (r.isFinal) { finalize(alts); return; }
+    if (alts[0]) setMsg('info', '🎙️ 聽到：「' + alts[0] + '」…');
+    const merged = [...new Set([...alts, ...seen])];
+    if (handle(merged, true)) { done = true; got = true; clearTimers(); try { rec.stop(); } catch(err){} return; }
+    clearTimeout(recTimer);
+    recTimer = setTimeout(() => finalize(), 1300);
+    if (!maxTimer) maxTimer = setTimeout(() => finalize(), 4500);
   };
   rec.onerror = e => {
+    if (seq !== recSeq) return;
+    clearTimers(); starting = false;
+    if (seen.size && /no-speech|aborted/.test(e.error)) { finalize(); return; }
     got = true;
     const t = {'not-allowed':'請允許瀏覽器使用麥克風，然後再試一次。','service-not-allowed':'語音辨識服務被關閉。iPad 請到「設定 → Siri」開啟 Siri，並到「設定 → 一般 → 鍵盤」開啟「聽寫」。','no-speech':'沒有偵測到聲音，請再按一次麥克風並大聲說話。','audio-capture':'找不到麥克風，請檢查裝置。','network':'語音辨識需要網路，請檢查連線。','aborted':''}[e.error];
     if (t !== '') setMsg('bad', '⚠️ ' + (t || '語音辨識發生問題，請再試一次。') + '（錯誤代碼：' + e.error + '）' + (/not-allowed/.test(e.error) ? ' 若已允許麥克風仍出現，通常是因為頁面被嵌在其他網頁或 App 內，請改用 Chrome／Safari 直接開啟本頁網址。' : ''));
     if (/not-allowed|audio-capture/.test(e.error)) $('btnSwitchTap').classList.remove('hidden');
   };
-  rec.onend = () => { listening = false; $('btnMic').classList.remove('rec'); $('btnMic').textContent = '🎤 按一下，開始說答案'; if (!got && !solved) setMsg('bad', '沒有偵測到聲音，請再按一次麥克風並大聲說話。'); };
-  try { rec.start(); } catch(e){ setMsg('bad', '無法啟動麥克風，請再試一次，或改用「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); }
+  rec.onend = () => {
+    if (seq !== recSeq) return;
+    clearTimers(); starting = false; listening = false; stopAndJudge = null;
+    $('btnMic').classList.remove('rec');
+    $('btnMic').textContent = '🎤 按一下，開始說答案';
+    if (!done && seen.size) { finalize(); return; }
+    if (!got && !solved) setMsg('bad', '沒有偵測到聲音，請再按一次麥克風並大聲說話。');
+  };
+  try { rec.start(); } catch(e){
+    clearTimers(); starting = false; listening = false; stopAndJudge = null;
+    $('btnMic').classList.remove('rec');
+    $('btnMic').textContent = '🎤 按一下，開始說答案';
+    setMsg('bad', '無法啟動麥克風，請再試一次，或改用「點選模式」。');
+    $('btnSwitchTap').classList.remove('hidden');
+  }
 }
 
 /* ---------- events ---------- */
