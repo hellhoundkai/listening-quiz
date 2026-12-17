@@ -52,7 +52,10 @@ select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(
 .msg.ok{background:var(--okb);color:var(--ok)}
 .msg.bad{background:var(--badb);color:var(--bad)}
 .msg.info{background:var(--bg);color:var(--mut);font-weight:400}
+.mic{user-select:none;-webkit-user-select:none;touch-action:manipulation}
 .mic.rec{background:var(--bad);border-color:var(--bad)}
+.vu-wrap{height:8px;border-radius:999px;background:var(--bg);border:1px solid var(--bd);overflow:hidden;margin-top:8px}
+.vu-bar{height:100%;width:0%;background:linear-gradient(90deg,var(--ok),#f59e0b,var(--bad));transition:width 60ms linear}
 textarea{width:100%;min-height:340px;font:.9rem/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);color:var(--tx);border:1px solid var(--bd);border-radius:10px;padding:10px}
 .hint{color:var(--mut);font-size:.85rem}
 label.chk{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--mut)}
@@ -93,8 +96,9 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--mu
       <div class="hint" id="modeHint" style="text-align:center">請大聲唸出下面其中一個選項當作答案（點選項可聽發音）</div>
       <button class="btn" id="btnZh" style="width:100%;margin-top:10px">🈯 選項中文：關</button>
       <div class="opts" id="opts"></div>
-      <button class="btn pri big mic" id="btnMic">🎤 按一下，開始說答案</button>
-      <div class="msg info" id="msg" style="margin-top:12px">按下麥克風後，唸出你選的答案</div>
+      <button class="btn pri big mic" id="btnMic">🎤 按一下（或按住）說答案</button>
+      <div class="vu-wrap hidden" id="vuWrap" aria-hidden="true"><div class="vu-bar" id="vuBar"></div></div>
+      <div class="msg info" id="msg" style="margin-top:12px">按下（或按住）麥克風後，靠近唸出你選的答案</div>
       <button class="btn hidden" id="btnSwitchTap" style="width:100%;margin-top:10px">👆 改用「點選模式」作答（免麥克風）</button>
       <div class="row" style="margin-top:12px">
         <button class="btn" id="btnNext" style="flex:1">⏭ 下一題</button>
@@ -243,10 +247,11 @@ function renderScore(){ $('score').textContent = `答對 ${stat.ok} 題 ／ 已�
 function abortRec(){
   recSeq++;
   clearTimeout(recTimer); clearTimeout(maxTimer); recTimer = maxTimer = null;
+  stopMicMonitor();
   if (rec) { try { rec.abort(); } catch(e){} }
   listening = false; starting = false;
   $('btnMic').classList.remove('rec');
-  $('btnMic').textContent = '🎤 按一下，開始說答案';
+  $('btnMic').textContent = '🎤 按一下（或按住）說答案';
 }
 function setMode(m, save = true){
   mode = m === 'tap' ? 'tap' : 'speak';
@@ -382,12 +387,56 @@ function norm(s){
     .replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function variants(t){
-  const vs = [norm(t)];
-  const H = {two:['to','too'],four:['for'],eight:['ate'],one:['won'],five:['fine'],ten:['tan','den'],ears:['years','here','ear'],eyes:['ice','eye'],hat:['hot','had'],pig:['big'],cow:['how'],dog:['dock','dark'],cat:['cut','kat'],white:['wide','why'],yellow:['hello'],green:['screen','grin'],red:['read','right'],blue:['blow'],nose:['knows'],hands:['hand'],bread:['bad'],milk:['mill']};
-  if (H[vs[0]]) vs.push(...H[vs[0]]);
+  const base = norm(t);
+  const vs = new Set([base]);
+  // 去除開頭常見虛詞（如 A wetland -> wetland、In 2001 -> 2001），避免學生省略冠詞/介系詞被扣分
+  const stripped = base.replace(/^(a|an|the|in|on|at)\s+/, '').trim();
+  if (stripped && stripped !== base) vs.add(stripped);
+
+  // 針對日常單字、台灣拼音路名與校本生難字的常見誤辨變體
+  const H = {
+    two:['to','too'],four:['for'],eight:['ate'],one:['won'],five:['fine'],ten:['tan','den'],
+    ears:['years','here','ear'],eyes:['ice','eye'],hat:['hot','had'],pig:['big'],cow:['how'],
+    dog:['dock','dark'],cat:['cut','kat'],white:['wide','why'],yellow:['hello'],green:['screen','grin','clean'],
+    red:['read','right','rat'],blue:['blow','flu'],nose:['knows'],hands:['hand'],bread:['bad'],milk:['mill'],
+    'chongxin road':['chongqing road','johnson road','chung hsin road','chong shin road','chong sin road','junction road','chongxin','chongqing','johnson','chong shin','chong sin'],
+    'zhongshan road':['jongshan road','jungshan road','dongshan road','john shan road','zhongshan','jongshan','johnson','jungshan'],
+    'minzu road':['minsu road','mean to road','min zoo road','minju road','minzu','minsu','min zoo','minju'],
+    'jiuru road':['guru road','you do road','jew rule road','juru road','jiuru','guru','juru','giroud'],
+    'highways':['highway','high way','high ways'],
+    'train stations':['train station','chain station','train'],
+    'metro stations':['metro station','natural station','metro'],
+    'thsr station':['t h s r station','tsr station','hsr station','the hsr station','high speed rail','high speed rail station','thsr','tsr','hsr'],
+    'airports':['airport','air port'],
+    'harbors':['harbor','harbour','harbours','arbor'],
+    'cable cars':['cable car','table car','cable'],
+    'a wetland':['wetland','wet land','westland','wetlands','red land'],
+    'a farm':['farm','form','from','phone'],
+    'a factory':['factory','fat tree','victory'],
+    'a military base':['military base','military','military bay'],
+    'erudition':['edition','audition','tradition','air edition','erudite','eruption','evolution','addition'],
+    'cooperation':['corporation','operation','co operation','cooperate'],
+    'excellence':['excellent','accident','excellency'],
+    'creativity':['creative','creative tea','create activity'],
+    'honesty':['honest','honestly','on a stick'],
+    'courage':['college','garage','carriage','carriage'],
+    'friendship':['friend ship','french ship','friend'],
+    'multi abilities':['multi ability','multiple abilities','multi-ability','multi','abilities','ability']
+  };
+  if (H[base]) H[base].forEach(x => vs.add(norm(x)));
+  if (H[stripped]) H[stripped].forEach(x => vs.add(norm(x)));
+
+  // 年份數字同時加入「純數字」與各種英文念法（含去掉 in）
   const m = t.match(/\b(1\d{3}|20\d{2})\b/);
-  if (m) yearWords(+m[1]).forEach(w => vs.push(norm(t.replace(m[1], w))));
-  return vs;
+  if (m) {
+    const yr = m[1];
+    vs.add(yr);
+    yearWords(+yr).forEach(w => {
+      vs.add(norm(w));
+      vs.add(norm(t.replace(yr, w)));
+    });
+  }
+  return [...vs].filter(Boolean);
 }
 function lev(a, b){
   const d = Array.from({length: a.length + 1}, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -402,6 +451,10 @@ function skel(s){
     .replace(/(\S)[aeiouyhw]+/g,'$1').replace(/(.)\1+/g,'$1').replace(/ /g,'');
 }
 function score(heard, opt){
+  if (!heard || !opt) return 0;
+  // 若現場雜音在前後混入雜字，但完整詞組已出現在辨識文字內，給予高分命中
+  if (heard === opt) return 1;
+  if (opt.length >= 4 && (' ' + heard + ' ').includes(' ' + opt + ' ')) return 0.96;
   let b = scoreBase(heard, opt);
   const a = skel(heard), c = skel(opt);
   if (c.length >= 3 && a.length >= 2) b = Math.max(b, 0.92 * scoreBase(a, c));
@@ -410,12 +463,13 @@ function score(heard, opt){
 function scoreBase(heard, opt){
   const ht = heard.split(' '), n = opt.split(' ').length;
   let best = sim(heard, opt);
-  for (let k = Math.max(1, n - 1); k <= n + 1; k++)
+  for (let k = Math.max(1, n - 1); k <= Math.min(ht.length, n + 1); k++)
     for (let i = 0; i + k <= ht.length; i++) best = Math.max(best, sim(ht.slice(i, i + k).join(' '), opt));
   return best;
 }
 function handle(alts, strict){
   const heards = alts.map(norm).filter(Boolean);
+  if (!heards.length) return false;
   const sc = opts.map(o => {
     const vs = variants(o.t);
     return Math.max(0, ...heards.flatMap(h => vs.map(v => score(h, v))));
@@ -425,38 +479,139 @@ function handle(alts, strict){
   const ci = opts.findIndex(o => o.c);
   const bestOther = Math.max(...sc.filter((_, i) => i !== ci));
   if (strict) {
-    if (sc[ci] >= 0.78 && sc[ci] - bestOther >= 0.18) { judge(ci, alts[0]); return true; }
-    if (top[0] >= 0.85 && top[0] - second[0] >= 0.2) { judge(top[1], alts[0]); return true; }
+    // 調降提早判定門檻，只要即時辨識清晰領先就立刻秒判
+    if (sc[ci] >= 0.72 && sc[ci] - bestOther >= 0.14) { judge(ci, alts[0]); return true; }
+    if (top[0] >= 0.78 && top[0] - second[0] >= 0.16) { judge(top[1], alts[0]); return true; }
     return false;
   }
   if (sc[ci] >= 0.45 && sc[ci] >= bestOther - 0.1) judge(ci, alts[0]);
-  else if (top[0] >= 0.65 && top[0] - second[0] >= 0.1) judge(top[1], alts[0]);
-  else setMsg('bad', '🤔 我沒聽清楚（聽到：' + (alts[0] || '…') + '）。請靠近麥克風，慢慢、清楚地唸出其中一個選項。');
+  else if (top[0] >= 0.62 && top[0] - second[0] >= 0.08) judge(top[1], alts[0]);
+  else setMsg('bad', '🤔 雜音較大沒聽清楚（聽到：' + (alts[0] || '…') + '）。請按住按鈕靠近麥克風唸出選項，或改用點選模式。');
+}
+
+/* ---------- mic monitor (noiseSuppression + live VU meter) ---------- */
+let micStream = null, vuRaf = null, vuAnalyser = null, micMonitorFailed = false;
+async function startMicMonitor(){
+  if (micMonitorFailed || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return true;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    const c = actx();
+    const src = c.createMediaStreamSource(micStream);
+    vuAnalyser = c.createAnalyser();
+    vuAnalyser.fftSize = 256;
+    src.connect(vuAnalyser);
+    const data = new Uint8Array(vuAnalyser.frequencyBinCount);
+    $('vuWrap').classList.remove('hidden');
+    const drawVu = () => {
+      if (!vuAnalyser) return;
+      vuAnalyser.getByteTimeDomainData(data);
+      let peak = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = Math.abs(data[i] - 128) / 128;
+        if (v > peak) peak = v;
+      }
+      $('vuBar').style.width = Math.min(100, Math.round(peak * 220)) + '%';
+      vuRaf = requestAnimationFrame(drawVu);
+    };
+    drawVu();
+    return true;
+  } catch (err) {
+    if (err && /NotAllowedError|PermissionDeniedError/i.test(err.name)) {
+      setMsg('bad', '⚠️ 麥克風權限被拒絕！請點網址列左側的圖示允許使用麥克風，然後重新整理。');
+      $('btnSwitchTap').classList.remove('hidden');
+      return false;
+    }
+    // 部分裝置若不允許同時佔用麥克風，靜默略過音量條直接交給 SpeechRecognition
+    micMonitorFailed = true;
+    return true;
+  }
+}
+function stopMicMonitor(){
+  if (vuRaf) { cancelAnimationFrame(vuRaf); vuRaf = null; }
+  vuAnalyser = null;
+  if (micStream) {
+    try { micStream.getTracks().forEach(t => t.stop()); } catch(e){}
+    micStream = null;
+  }
+  $('vuBar').style.width = '0%';
+  $('vuWrap').classList.add('hidden');
 }
 
 /* ---------- speech in ---------- */
 let stopAndJudge = null;
-function toggleMic(){
+async function toggleMic(){
+  // 環境相容性診斷（特別處理 iOS Chrome 與非 HTTPS）
+  const ua = navigator.userAgent || '';
+  const isIosChrome = /CriOS/i.test(ua);
+  const isInApp = /Line\/|FBAN|FBAV|Instagram/i.test(ua);
+  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    setMsg('bad', '⚠️ 瀏覽器安全限制：必須透過 HTTPS 網址（例如 GitHub Pages）開啟才能使用麥克風，直接打開本機檔案無法收音。');
+    $('btnSwitchTap').classList.remove('hidden');
+    return;
+  }
+  if (isIosChrome) {
+    setMsg('bad', '⚠️ iPhone / iPad 上的 Chrome 因蘋果系統限制不支援網頁語音辨識，請改用「Safari」開啟此網址，或改用「點選模式」。');
+    $('btnSwitchTap').classList.remove('hidden');
+    return;
+  }
+  if (isInApp) {
+    setMsg('bad', '⚠️ LINE / FB 內建瀏覽器不支援麥克風收音，請點右上角改用「Chrome」或「Safari」開啟。');
+    $('btnSwitchTap').classList.remove('hidden');
+    return;
+  }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { setMsg('bad', '此瀏覽器不支援語音辨識，請改用 Chrome 或 Safari，或切換成「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); return; }
+  if (!SR) { setMsg('bad', '此瀏覽器不支援語音辨識，請改用桌面／Android 版 Chrome 或 iOS Safari，或切換成「點選模式」。'); $('btnSwitchTap').classList.remove('hidden'); return; }
   if (solved) { setMsg('info', '這題答對了，請按「下一題」'); return; }
   if (starting) return;
   if (listening) { if (stopAndJudge) stopAndJudge(); else try { rec.stop(); } catch(e){} return; }
-  speechSynthesis.cancel();
+
+  const wasSpeaking = ('speechSynthesis' in window) && speechSynthesis.speaking;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+
   const seq = ++recSeq;
   starting = true;
   $('btnSwitchTap').classList.add('hidden');
   $('btnMic').classList.add('rec');
   $('btnMic').textContent = '⏳ 啟動麥克風中…';
-  setMsg('info', '正在啟動麥克風…');
+  setMsg('info', '正在啟動降噪麥克風…');
+
+  // 避免 Chrome 在剛停播朗讀時發生音訊焦點衝突
+  if (wasSpeaking) await new Promise(r => setTimeout(r, 120));
+  if (seq !== recSeq) return;
+
+  // 先請求麥克風降噪權限與啟動音量條
+  const micOk = await startMicMonitor();
+  if (!micOk || seq !== recSeq) {
+    starting = false;
+    $('btnMic').classList.remove('rec');
+    $('btnMic').textContent = '🎤 按一下（或按住）說答案';
+    return;
+  }
+
   rec = new SR();
-  rec.lang = accent; rec.maxAlternatives = 5; rec.interimResults = true; rec.continuous = false;
+  rec.lang = accent; rec.maxAlternatives = 6; rec.interimResults = true; rec.continuous = false;
+
+  // 若瀏覽器支援 SpeechGrammarList，提供當前 4 個選項提高辨識準確率
+  const SGL = window.SpeechGrammarList || window.webkitSpeechGrammarList;
+  if (SGL && opts.length) {
+    try {
+      const list = new SGL();
+      const words = opts.map(o => o.t.replace(/[^a-zA-Z0-9 ]/g, ' ').trim()).filter(Boolean).join(' | ');
+      if (words) {
+        list.addFromString('#JSGF V1.0; grammar options; public <opt> = ' + words + ' ;', 1);
+        rec.grammars = list;
+      }
+    } catch(e){}
+  }
+
   let got = false, done = false, lastAlts = [];
   const seen = new Set();
   const clearTimers = () => { clearTimeout(recTimer); clearTimeout(maxTimer); recTimer = maxTimer = null; };
   const finalize = (finalAlts) => {
     if (done || seq !== recSeq) return;
-    done = true; got = true; clearTimers();
+    done = true; got = true; clearTimers(); stopMicMonitor();
     const merged = [...new Set([...(finalAlts || lastAlts), ...seen].filter(Boolean))];
     if (merged.length) handle(merged);
     try { rec.stop(); } catch(err){}
@@ -468,8 +623,8 @@ function toggleMic(){
   rec.onstart = () => {
     if (seq !== recSeq) return;
     starting = false; listening = true;
-    $('btnMic').textContent = '🎙️ 聆聽中…請說話（再按一次可停止）';
-    setMsg('info', '請唸出一個選項…');
+    $('btnMic').textContent = '🎙️ 聆聽中…說完放開或再按一下';
+    setMsg('info', '請靠近麥克風唸出一個選項…');
   };
   rec.onresult = e => {
     if (done || seq !== recSeq) return;
@@ -482,32 +637,40 @@ function toggleMic(){
     if (r.isFinal) { finalize(alts); return; }
     if (alts[0]) setMsg('info', '🎙️ 聽到：「' + alts[0] + '」…');
     const merged = [...new Set([...alts, ...seen])];
-    if (handle(merged, true)) { done = true; got = true; clearTimers(); try { rec.stop(); } catch(err){} return; }
+    if (handle(merged, true)) { done = true; got = true; clearTimers(); stopMicMonitor(); try { rec.stop(); } catch(err){} return; }
+    // 大幅縮短停頓等待（650ms）與最長等待（2600ms），避免現場雜音拖慢判定
     clearTimeout(recTimer);
-    recTimer = setTimeout(() => finalize(), 1300);
-    if (!maxTimer) maxTimer = setTimeout(() => finalize(), 4500);
+    recTimer = setTimeout(() => finalize(), 650);
+    if (!maxTimer) maxTimer = setTimeout(() => finalize(), 2600);
   };
   rec.onerror = e => {
     if (seq !== recSeq) return;
-    clearTimers(); starting = false;
+    clearTimers(); starting = false; stopMicMonitor();
+    // 若因同時開了音量條導致部分 Android Chrome 出現 audio-capture，自動關閉音量條並重試一次
+    if (e.error === 'audio-capture' && !micMonitorFailed) {
+      micMonitorFailed = true;
+      listening = false;
+      setTimeout(() => toggleMic(), 80);
+      return;
+    }
     if (seen.size && /no-speech|aborted/.test(e.error)) { finalize(); return; }
     got = true;
-    const t = {'not-allowed':'請允許瀏覽器使用麥克風，然後再試一次。','service-not-allowed':'語音辨識服務被關閉。iPad 請到「設定 → Siri」開啟 Siri，並到「設定 → 一般 → 鍵盤」開啟「聽寫」。','no-speech':'沒有偵測到聲音，請再按一次麥克風並大聲說話。','audio-capture':'找不到麥克風，請檢查裝置。','network':'語音辨識需要網路，請檢查連線。','aborted':''}[e.error];
-    if (t !== '') setMsg('bad', '⚠️ ' + (t || '語音辨識發生問題，請再試一次。') + '（錯誤代碼：' + e.error + '）' + (/not-allowed/.test(e.error) ? ' 若已允許麥克風仍出現，通常是因為頁面被嵌在其他網頁或 App 內，請改用 Chrome／Safari 直接開啟本頁網址。' : ''));
-    if (/not-allowed|audio-capture/.test(e.error)) $('btnSwitchTap').classList.remove('hidden');
+    const t = {'not-allowed':'請允許瀏覽器使用麥克風，然後再試一次。','service-not-allowed':'語音辨識服務被關閉。iPad 請到「設定 → Siri」開啟 Siri，並到「設定 → 一般 → 鍵盤」開啟「聽寫」。','no-speech':'沒有偵測到聲音，請靠近麥克風大聲唸出選項。','audio-capture':'找不到麥克風或被其他程式佔用，請檢查裝置權限。','network':'Chrome 語音辨識需要連網（連線至 Google 語音伺服器），請檢查網路或防火牆。','aborted':''}[e.error];
+    if (t !== '') setMsg('bad', '⚠️ ' + (t || '語音辨識發生問題，請再試一次。') + '（錯誤代碼：' + e.error + '）');
+    if (/not-allowed|audio-capture|network|service-not-allowed/.test(e.error)) $('btnSwitchTap').classList.remove('hidden');
   };
   rec.onend = () => {
     if (seq !== recSeq) return;
-    clearTimers(); starting = false; listening = false; stopAndJudge = null;
+    clearTimers(); starting = false; listening = false; stopAndJudge = null; stopMicMonitor();
     $('btnMic').classList.remove('rec');
-    $('btnMic').textContent = '🎤 按一下，開始說答案';
+    $('btnMic').textContent = '🎤 按一下（或按住）說答案';
     if (!done && seen.size) { finalize(); return; }
-    if (!got && !solved) setMsg('bad', '沒有偵測到聲音，請再按一次麥克風並大聲說話。');
+    if (!got && !solved) setMsg('bad', '沒有偵測到聲音，請靠近麥克風大聲唸出選項。');
   };
   try { rec.start(); } catch(e){
-    clearTimers(); starting = false; listening = false; stopAndJudge = null;
+    clearTimers(); starting = false; listening = false; stopAndJudge = null; stopMicMonitor();
     $('btnMic').classList.remove('rec');
-    $('btnMic').textContent = '🎤 按一下，開始說答案';
+    $('btnMic').textContent = '🎤 按一下（或按住）說答案';
     setMsg('bad', '無法啟動麥克風，請再試一次，或改用「點選模式」。');
     $('btnSwitchTap').classList.remove('hidden');
   }
@@ -530,7 +693,30 @@ $('btnShow').onclick = () => {
   q.textContent = showTxt ? cur.q : '🎧 請仔細聽題目';
   $('btnShow').textContent = showTxt ? '🙈 隱藏文字' : '👀 看文字';
 };
-$('btnMic').onclick = toggleMic;
+// 支援「按一下說話」與「按住說話、放開即判（抗現場雜音）」雙操作
+let micDownAt = 0, startedOnThisDown = false;
+$('btnMic').addEventListener('pointerdown', (e) => {
+  if (e.button !== undefined && e.button !== 0) return;
+  micDownAt = Date.now();
+  if (!listening && !starting) {
+    startedOnThisDown = true;
+    toggleMic();
+  } else {
+    startedOnThisDown = false;
+  }
+});
+$('btnMic').addEventListener('pointerup', () => {
+  const heldMs = Date.now() - micDownAt;
+  if (heldMs >= 350 && listening && stopAndJudge) {
+    stopAndJudge();
+  }
+});
+$('btnMic').onclick = () => {
+  // 只有在原本就處於錄音中、再次點一下時才停止，避免第一次點擊剛啟動就誤停
+  if (!startedOnThisDown && listening && stopAndJudge) {
+    stopAndJudge();
+  }
+};
 $('btnModeSpeak').onclick = () => setMode('speak');
 $('btnModeTap').onclick = () => setMode('tap');
 $('btnSwitchTap').onclick = () => setMode('tap');
